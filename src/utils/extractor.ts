@@ -35,6 +35,7 @@ type SerializedGrokConversation = {
 };
 
 type SerializedXLongformArticle = {
+  structured?: boolean;
   title?: string;
   excerpt?: string | null;
   canonicalUrl?: string | null;
@@ -992,9 +993,21 @@ function buildXLongformArticleFromSerializedPayload(
   tempContainer.innerHTML = payload.bodyHtml;
   tempContainer.querySelectorAll("script, style, noscript").forEach(node => node.remove());
 
-  const images = sanitizeContent(tempContainer as HTMLElement, articleUrl);
-  const textContent = tempContainer.textContent?.trim() ?? "";
-  if (!hasMeaningfulArticleContent(tempContainer, textContent, articleUrl)) {
+  // Explicit X article markup is already restricted to safe tags and absolute
+  // web URLs in capture_x. Generic noise and length filters drop valid short posts.
+  const images = payload.structured
+    ? Array.from(tempContainer.querySelectorAll("img"), img => ({ url: img.src, alt: img.alt || undefined }))
+    : sanitizeContent(tempContainer, articleUrl);
+  const contentHtml = tempContainer.innerHTML;
+  // Detached DOM textContent has no paragraph or line breaks. Keep the HTML
+  // intact for rich exports and add separators for the plain text version.
+  if (payload.structured) {
+    tempContainer.querySelectorAll("br, li, tr").forEach(el => el.after("\n"));
+    tempContainer.querySelectorAll("h1,h2,h3,h4,h5,h6,p,ul,ol,blockquote,pre,figcaption").forEach(el => el.after("\n\n"));
+  }
+  const rawText = tempContainer.textContent ?? "";
+  const textContent = payload.structured ? normalizeWhitespacePreservingParagraphs(rawText) : rawText.trim();
+  if (!textContent || (!payload.structured && !hasMeaningfulArticleContent(tempContainer, textContent, articleUrl))) {
     return null;
   }
 
@@ -1003,7 +1016,7 @@ function buildXLongformArticleFromSerializedPayload(
     title: payload.title?.trim() || documentRef.title || t("defaultTitle"),
     byline: payload.byline ?? undefined,
     excerpt: payload.excerpt ?? undefined,
-    contentHtml: tempContainer.innerHTML,
+    contentHtml,
     textContent,
     images: dedupeImages(images),
     language: payload.language || documentRef.documentElement.lang || undefined
@@ -1097,7 +1110,7 @@ function isXStatusPath(pathname: string): boolean {
 }
 
 function isXArticlePath(pathname: string): boolean {
-  return /^\/i\/article\/\d+/i.test(pathname);
+  return /^\/[^/]+\/article\/\d+\/?$/i.test(pathname);
 }
 
 function isXStatusUrl(url: string): boolean {
