@@ -77,6 +77,9 @@ socket.onmessage = event => {
     })().catch(error => errors.push(error.message));
   }
 };
+// Keep Chrome's filenames in the disposable directory. Playwright's UUID names
+// would silently skip the .docx/.pdf assertions and mask filename regressions.
+await targetCommand(undefined, 'Browser.setDownloadBehavior', {behavior:'default'});
 await targetCommand(undefined, 'Target.setAutoAttach', {autoAttach:true,waitForDebuggerOnStart:true,flatten:true,filter:[{type:'other'}, {exclude:true}]});
 await context.route('https://**/*', route => route.abort());
 await context.route('https://mp.weixin.qq.com/**', route => route.fulfill({ contentType: 'text/html', body: html }));
@@ -139,6 +142,7 @@ try {
   assert.equal(job.state, 'complete', JSON.stringify(job));
   const native = await worker.evaluate(async () => chrome.downloads.search({}));
   assert.equal(native.filter(item => item.state === 'complete').length, 4);
+  assert.deepEqual(native.map(item => path.extname(item.filename)).sort(), ['.docx', '.md', '.pdf', '.txt']);
   assert.equal(Object.values(job.results).every(result => result.state === 'complete'), true);
   assert.equal(Object.values(job.results).some(result => result.warnings?.length), false, 'fixture images must embed without warnings');
   const records = await worker.evaluate(async () => (await chrome.storage.local.get('downloadHistory')).downloadHistory);
@@ -162,7 +166,13 @@ try {
   }
   console.log('PASS downloaded files contain Chinese text; Word contains an embedded image');
   await source.bringToFront(); await openPopup();
-  await wait(async () => (await popup.locator('#job-details').innerText()).includes('Complete'), 'completed job displayed on reopening');
+  const labels = await popup.evaluate(() => ({
+    complete: chrome.i18n.getMessage('jobComplete'),
+    fallback: chrome.i18n.getMessage('statusFallback'),
+    pending: chrome.i18n.getMessage('historyStatusPending')
+  }));
+  assert.ok(labels.complete && labels.fallback && labels.pending);
+  await wait(async () => (await popup.locator('#job-details').innerText()).includes(labels.complete), 'completed job displayed on reopening');
   assert.equal(await popup.locator('#status').isVisible(), false, 'successful jobs must not show a banner');
   console.log('PASS reopened popup UI displays completed job');
   await source.evaluate(() => { const image=document.querySelector('#js_content img'); image.setAttribute('src','https://mmbiz.qpic.cn/lazy-loaded.png'); image.setAttribute('style','width:300px;height:200px'); image.setAttribute('class','lazyloaded'); });
@@ -177,6 +187,31 @@ try {
     { name: 'Gemini', url: 'https://gemini.google.com/app/test', marker: 'GEMINI_BODY', body: `<section><h2>You said</h2><div>请解释这个问题的解决方式，并保留完整的文章内容。</div></section><section><h2>Gemini said</h2><div><p>GEMINI_BODY ${paragraph}</p></div></section>` },
     { name: 'Grok', url: 'https://grok.com/c/test', marker: 'GROK_BODY', body: `<div style="width:50%;margin-left:auto">请帮我解释一下这个问题，给出详细的答案？</div><div style="width:80%"><p>GROK_BODY ${paragraph}</p><p>Answer with a second structured paragraph.</p></div>` },
     { name: 'X', url: 'https://x.com/i/article/123', marker: 'X_ARTICLE_BODY', body: `<article data-testid="article-body"><h1>X Article</h1><p>X_ARTICLE_BODY ${paragraph}</p><p>Additional article content.</p></article>` },
+    {
+      name: 'X status article', url: 'https://x.com/author/status/123?s=46', marker: '中文翻译版',
+      body: `<article><div style="display:contents"><div>
+        <a href="/author/article/123/media/1"><img alt="Article cover image" src="https://pbs.twimg.com/media/cover.jpg"></a>
+        <h1>2027 年，AI 的 10 倍加速</h1><div>15 min read</div>
+        <div class="x-article-body"><div data-article-body-html style="display:contents">
+          <p><b><strong>中文翻译版</strong></b></p>
+          <p>原文 <a href="/source/status/1234">原文章节</a><br>作者与译者</p>
+          <p>${paragraph}</p><h2>物理学</h2><p>过去 5 年的变化。</p>
+          <h2>AI 是指数：传播与扩散是线性的，能力增长是指数的，由此产生两道鸿沟</h2>
+          <ol><li>认知鸿沟</li><li>部署鸿沟</li></ol>
+          <figure><a href="/author/article/123/media/2"><img loading="lazy" src="https://pbs.twimg.com/media/plot.jpg"></a></figure>
+          <p><i><em>图示说明。</em></i></p>
+          <ul><li>甲</li><li>乙</li></ul>
+          <p>${paragraph}</p><p>正在到来。</p><p>Elad Gil</p>
+        </div></div></div></div><footer>作者资料</footer></article><article>评论区</article>`
+    },
+    {
+      name: 'X focus article', url: 'https://x.com/author/article/123', marker: '独立文章正文',
+      body: `<div><h1>2027 年的新变化</h1><div data-article-body-html>
+        <p>独立文章正文</p><h2>短标题</h2><p>这是 1 段话。</p>
+        <figure><img data-src="https://pbs.twimg.com/media/lazy.jpg" alt="插图"></figure>
+        <p><a href="javascript:void(0)">保留文字</a></p><button>分享按钮</button>
+      </div></div>`
+    },
     { name: 'Medium', url: 'https://medium.com/@test/article', marker: 'MEDIUM_BODY', body: `<article><h1>Medium Article</h1><p>MEDIUM_BODY ${paragraph}</p><p>${paragraph}</p><p>${paragraph}</p></article>` },
     { name: 'Telegraph', url: 'https://www.telegraph.co.uk/news/test/', marker: 'TELEGRAPH_BODY', body: `<article><h1>Telegraph Article</h1><div itemprop="articleBody"><p>TELEGRAPH_BODY ${paragraph}</p><p>${paragraph}</p><p>${paragraph}</p></div></article>`, extra: `<script type="application/ld+json">${JSON.stringify({'@type':'NewsArticle',headline:'Telegraph Article',articleBody:`TELEGRAPH_BODY ${paragraph}\n\n${paragraph}\n\n${paragraph}`})}</script>` },
     { name: 'Substack MAIN', url: 'https://substack.com/home/post/p-42', marker: 'MAIN_WORLD_BODY', body: `<article class="body markup"><p>${paragraph}</p></article>`, extra: `<script>window._preloads=${JSON.stringify({post:{id:42,title:'Substack runtime article',canonical_url:'https://demo.substack.com/p/test',body_html:`<p>MAIN_WORLD_BODY ${paragraph}</p><p>${paragraph}</p><p>${paragraph}</p>`}})};</script>` },
@@ -187,11 +222,36 @@ try {
     await context.route(fixture.url, route => route.fulfill({ contentType: 'text/html', body: pageHtml(fixture.name, fixture.body, fixture.extra) }));
     const page = await context.newPage(); await page.goto(fixture.url);
     const fixtureTabId = await worker.evaluate(async url => (await chrome.tabs.query({})).find(tab => tab.url === url).id, fixture.url);
-    const submitted = await send('submit', { requestId: crypto.randomUUID(), tabId: fixtureTabId, url: fixture.url, formats: ['markdown'], incognito: false });
+    const formats = fixture.name === 'X status article' ? ['markdown', 'text'] : ['markdown'];
+    const submitted = await send('submit', { requestId: crypto.randomUUID(), tabId: fixtureTabId, url: fixture.url, formats, incognito: false });
     assert.equal(submitted.success, true, JSON.stringify(submitted));
     const result = await wait(async () => { const job = await getJob(submitted.data.id); return ['complete','error','partial'].includes(job?.state) && job; }, fixture.name);
     assert.equal(result.state, 'complete', JSON.stringify(result));
-    assert.match((await readFile(result.results.markdown.filename, 'utf8')).replaceAll('\\_', '_'), new RegExp(fixture.marker));
+    const markdown = await readFile(result.results.markdown.filename, 'utf8');
+    assert.match(markdown.replaceAll('\\_', '_'), new RegExp(fixture.marker));
+    if (fixture.name === 'X status article') {
+      assert.equal(markdown.split('\n')[0], '# 2027 年，AI 的 10 倍加速');
+      assert.match(result.results.markdown.filename, /-2027-年-ai-的-10-倍加速\.md$/);
+      assert.equal(markdown.match(/^## /gm)?.length, 2);
+      assert.match(markdown, /## 物理学\n\n过去 5 年的变化。/);
+      assert.ok(markdown.includes('[原文章节](https://x.com/source/status/1234)  \n作者与译者'));
+      assert.match(markdown, /\n1\. +认知鸿沟\n2\. +部署鸿沟/);
+      assert.match(markdown, /\n- +甲\n- +乙/);
+      assert.equal(markdown.match(/!\[/g)?.length, 2);
+      assert.match(markdown, /cover\.jpg\)\n\n\*\*中文翻译版\*\*\n/);
+      assert.match(markdown, /plot\.jpg\)\n\n_图示说明。_\n/);
+      assert.ok(markdown.endsWith('正在到来。\n\nElad Gil'));
+      assert.doesNotMatch(markdown, /作者资料|评论区|15 min read|\*\*\*/);
+      const text = await readFile(result.results.text.filename, 'utf8');
+      assert.match(text, /中文翻译版\n+原文 原文章节\n作者与译者/);
+      assert.match(text, /物理学\n+过去 5 年的变化。/);
+    }
+    if (fixture.name === 'X focus article') {
+      assert.ok(markdown.startsWith('# 2027 年的新变化\n\n独立文章正文\n\n## 短标题\n\n这是 1 段话。'));
+      assert.ok(markdown.includes('![插图](https://pbs.twimg.com/media/lazy.jpg)'));
+      assert.ok(markdown.endsWith('保留文字'));
+      assert.doesNotMatch(markdown, /javascript:|分享按钮/);
+    }
     if (fixture.name === 'ChatGPT') {
       await page.evaluate(() => { const turn = document.createElement('div'); turn.dataset.messageAuthorRole = 'assistant'; turn.innerHTML = '<div class="markdown"><p>NEW_STREAMED_RESPONSE 这是追加的新消息。</p></div>'; document.querySelector('main').appendChild(turn); });
       const second = await send('submit', { requestId: crypto.randomUUID(), tabId: fixtureTabId, url: fixture.url, formats: ['markdown'], incognito: false });
@@ -244,7 +304,7 @@ try {
   const resumed = await wait(async () => { const job = await getJob(asleep.data.id); return ['complete','error'].includes(job?.state) && job; }, 'continued job after worker restart');
   assert.equal(resumed.state, 'complete', JSON.stringify(resumed));
   await openPopup();
-  await wait(async () => (await popup.locator('#job-details').innerText()).includes('Complete'), 'manual URL task restored');
+  await wait(async () => (await popup.locator('#job-details').innerText()).includes(labels.complete), 'manual URL task restored');
   assert.equal(await popup.locator('#url-input').inputValue(), 'https://example.org/slow-export');
   await cdp.detach();
   console.log('PASS worker restart and closed panel; manual URL task restored with its frozen URL');
@@ -261,7 +321,7 @@ try {
   await popup.close();
   await worker.evaluate(() => { globalThis.__getContexts = chrome.runtime.getContexts; chrome.runtime.getContexts = undefined; });
   await openPopup();
-  await wait(async () => (await popup.locator('#status').innerText()).includes('Keep this panel open'), 'fallback disclosure');
+  await wait(async () => (await popup.locator('#status').innerText()).includes(labels.fallback), 'fallback disclosure');
   assert.equal(await popup.locator('input[name="formats"][value="word"]').isChecked(), true);
   const historyBeforeFallback = await worker.evaluate(async () => ((await chrome.storage.local.get('downloadHistory')).downloadHistory ?? []).map(record => record.id));
   await popup.locator('#export-button').click();
@@ -270,7 +330,7 @@ try {
     return history.some(record => !historyBeforeFallback.includes(record.id) && record.verified && record.status === 'success') && (await popup.locator('#export-button').getAttribute('data-state')) === 'ready';
   }, 'fallback real export', 60000);
   assert.equal(await popup.locator('#status').isVisible(), true, 'fallback must retain its keep-panel-open instruction');
-  assert.equal((await popup.locator('#history-list').innerText()).includes('In progress'), false);
+  assert.equal((await popup.locator('#history-list').innerText()).includes(labels.pending), false);
   await worker.evaluate(() => { chrome.runtime.getContexts = globalThis.__getContexts; });
   console.log('PASS unavailable-API fallback; remembered formats; accurate completed history');
   const historyPage = context.waitForEvent('page');
