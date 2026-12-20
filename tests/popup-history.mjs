@@ -106,7 +106,7 @@ try {
   console.log('PASS history clear; no downloads caused by history polling');
   await popup.locator('#url-input').fill('https://chatgpt.com/c/missing-test');
   await popup.locator('#export-button').click();
-  await popup.waitForFunction(() => !document.querySelector('#status').hidden && document.querySelector('#job-details').textContent.includes('Failed'));
+  await popup.waitForFunction(() => !document.querySelector('#status').hidden && document.querySelector('#job-details').textContent.includes(chrome.i18n.getMessage('jobError')));
   assert.equal(await popup.locator('#status.error').isVisible(), true, 'failed exports must show a banner');
   assert.equal(await popup.locator('#export-button').isEnabled(), true, 'failed exports must allow a new request');
   await popup.waitForTimeout(2300);
