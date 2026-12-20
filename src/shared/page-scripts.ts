@@ -25,7 +25,7 @@ if (location.href !== expectedUrl) throw new Error("SOURCE_CHANGED");
           const isStatusPathname = (pathname: string) =>
             /^\/(?:i\/web\/)?status\/\d+/i.test(pathname) || /^\/[^/]+\/status\/\d+/i.test(pathname);
 
-          const isArticlePathname = (pathname: string) => /^\/i\/article\/\d+/i.test(pathname);
+          const isArticlePathname = (pathname: string) => /^\/[^/]+\/article\/\d+\/?$/i.test(pathname);
 
           const normalizeArticleUrl = (value: string | null | undefined) => {
             if (!value) {
@@ -942,15 +942,93 @@ if (location.href !== expectedUrl) throw new Error("SOURCE_CHANGED");
             };
           };
 
+          // X's article reader provides semantic markup even when its wrappers use
+          // display:contents and have no layout box. Do not score or split this text.
+          const readStructuredArticle = () => {
+            const body = document.querySelector<HTMLElement>(".x-article-body, [data-article-body-html]");
+            const scope = body?.closest("article, main");
+            const heading = scope?.querySelector('[data-article-part="title"]') ?? scope?.querySelector("h1");
+            const title = normalizeText(heading?.textContent);
+            if (!body || !title || !heading || body.contains(heading)) return null;
+
+            // Build a detached, allowlisted tree. Avoid cloning handlers, controls,
+            // page styles or image loads into the live tab.
+            const doc = document.implementation.createHTMLDocument("");
+            const output = doc.body;
+            const tags = new Set([
+              "p", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "code",
+              "strong", "em", "del", "ol", "ul", "li", "figure", "figcaption", "table", "thead",
+              "tbody", "tr", "th", "td", "a", "img"
+            ]);
+            const webUrl = (raw: string | null) => {
+              if (!raw?.trim()) return null;
+              try {
+                const url = new URL(raw, location.href);
+                return /^https?:$/.test(url.protocol) ? url.href : null;
+              } catch {
+                return null;
+              }
+            };
+            const copy = (node: Node, parent: HTMLElement) => {
+              if (node.nodeType === Node.TEXT_NODE) {
+                parent.append(node.textContent ?? "");
+                return;
+              }
+              if (!(node instanceof HTMLElement) ||
+                  node.matches("script, style, noscript, template, iframe, object, button, form, nav, aside, footer, [hidden], [aria-hidden=true]")) return;
+
+              if (node instanceof HTMLImageElement) {
+                const src = [node.dataset.src, node.dataset.original, node.dataset.lazySrc, node.currentSrc, node.getAttribute("src")]
+                  .map(value => webUrl(value ?? null)).find(Boolean);
+                if (!src) return;
+                const img = doc.createElement("img");
+                img.src = src;
+                img.alt = node.alt;
+                parent.appendChild(img);
+                return;
+              }
+
+              // X wraps strong/em in b/i and wraps figures in zoom links.
+              const tag = node.tagName === "B" ? "strong" : node.tagName === "I" ? "em" : node.tagName.toLowerCase();
+              const href = tag === "a" ? webUrl(node.getAttribute("href")) : null;
+              const zoom = tag === "a" && node.querySelector("img") && !node.textContent?.trim() && href?.includes("/media/");
+              const duplicate = (tag === "strong" || tag === "em") && parent.localName === tag;
+              let target = parent;
+              if (tags.has(tag) && !duplicate && !(tag === "a" && (!href || zoom))) {
+                target = doc.createElement(tag);
+                if (href) target.setAttribute("href", href);
+                if (node instanceof HTMLOListElement && node.hasAttribute("start")) target.setAttribute("start", String(node.start));
+                parent.appendChild(target);
+              }
+              for (const child of node.childNodes) copy(child, target);
+            };
+
+            const cover = scope?.querySelector('[data-article-part="cover"] img') ??
+              heading.previousElementSibling?.querySelector("img");
+            if (cover && !body.contains(cover) && cover.closest('[data-article-part="cover"], a[href*="/media/"]')) copy(cover, output);
+            copy(body, output);
+            const text = normalizeText(output.textContent);
+            if (!text) return null;
+            return {
+              title, bodyHtml: output.innerHTML, structured: true,
+              excerpt: text.slice(0, 220), canonicalUrl: normalizeArticleUrl(location.href),
+              language: document.documentElement.lang || null
+            };
+          };
+
           const titleFromDocument = (document.title || "")
             .replace(/\s*\/\s*X\s*$/i, "")
             .replace(/\s*on X:?\s*$/i, "")
             .trim();
 
           const startedAt = Date.now();
+          const article = readStructuredArticle();
+          if (article) return article;
           let candidate = findBestXCandidate();
           while (Date.now() - startedAt < 8000 && !hasMeaningfulXArticle(candidate)) {
             await new Promise(resolve => setTimeout(resolve, 250));
+            const loadedArticle = readStructuredArticle();
+            if (loadedArticle) return loadedArticle;
             candidate = findBestXCandidate();
           }
 
